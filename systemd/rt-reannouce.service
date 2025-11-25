@@ -1,0 +1,19 @@
+[Unit]
+Description=Reannounce rTorrent torrents with zero peers
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=fuller
+# The leading dash makes the env file optional so the unit still starts and
+# surfaces errors in the journal even if the file is missing.
+EnvironmentFile=-/etc/rt-reannouce.env
+WorkingDirectory=/home/fuller/scripts/rt-reannouce/reannounce-rtorrent
+ExecStart=/home/fuller/scripts/rt-reannouce/reannounce-rtorrent/scripts/rt-reannouce/rt-reannouce
+# Avoid accidental credential leaks in logs by keeping output in the journal only.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
