@@ -1,0 +1,15 @@
+[Unit]
+Description=Reannounce rTorrent torrents with zero peers
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/rt-reannouce.env
+ExecStart=/home/fuller/scripts/rt-reannouce/rt-reannouce
+# Avoid accidental credential leaks in logs by keeping output in the journal only.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
