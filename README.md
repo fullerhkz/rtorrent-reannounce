@@ -39,7 +39,7 @@ sudo chmod 755 /home/fuller/scripts/rt-reannouce/reannounce-rtorrent/scripts/rt-
 > Caso esteja sem o repositório e precise gerar o script manualmente, crie-o exatamente em
 > `/home/fuller/scripts/rt-reannouce/reannounce-rtorrent/scripts/rt-reannouce/rt-reannouce` com o usuário `fuller` (ex.: `sudo -u fuller tee ...`) e finalize com `chown fuller:fuller` e `chmod 755`.
 
-3) **Criar o arquivo de ambiente em `/etc/rt-reannouce.env`**
+3) **Criar o arquivo de ambiente em `/etc/rt-reannouce.env` (requerido para o serviço rodar)**
 ```bash
 sudo tee /etc/rt-reannouce.env > /dev/null <<'EOF'
 RT_RTORRENT_RPC_URL="https://seu-host/rutorrent/plugins/httprpc/action.php"
@@ -49,6 +49,8 @@ RT_RTORRENT_TIMEOUT=30                    # opcional
 EOF
 sudo chmod 600 /etc/rt-reannouce.env
 ```
+O unit agora roda como usuário `fuller`, então garanta que ele tenha permissão de leitura nesse arquivo. Se você precisar testar antes de
+criar o env file, o serviço ainda sobe e mostrará no journal o erro de variável obrigatória faltando.
 
 4) **Instalar as unidades systemd a partir do repositório clonado**
 ```bash
@@ -56,6 +58,8 @@ cd /home/fuller/scripts/rt-reannouce/reannounce-rtorrent
 sudo install -m 644 systemd/rt-reannouce.service /etc/systemd/system/
 sudo install -m 644 systemd/rt-reannouce.timer /etc/systemd/system/
 ```
+
+Como o serviço executa como `fuller`, essas unidades podem ficar no `/etc/systemd/system/` sem alterar o usuário padrão do systemd.
 
 5) **Recarregar o systemd e habilitar o timer horário**
 ```bash
@@ -66,7 +70,7 @@ sudo systemctl enable --now rt-reannouce.timer
 6) **Testar manualmente (opcional)**
 ```bash
 sudo systemctl start rt-reannouce.service
-journalctl -u rt-reannouce.service -n 50
+sudo journalctl -u rt-reannouce.service -n 50
 ```
 
 Com isso, o reannounce roda a cada hora apenas para torrents sem peers.
