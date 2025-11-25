@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly reannounce for rTorrent torrents without peers
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=rt-reannouce.service
+
+[Install]
+WantedBy=timers.target
