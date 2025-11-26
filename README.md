@@ -31,7 +31,7 @@ Script de reannounce para rTorrent que **reanuncia somente torrents sem peers** 
    - Baixe este repositório em um diretório acessível pelo usuário que executará o serviço, por exemplo:
 
 ```bash
-git clone https://github.com/<seu-usuario>/reannounce-rtorrent.git
+git clone https://github.com/fullerhkz/reannounce-rtorrent.git
 cd reannounce-rtorrent
 chmod +x scripts/rt-reannouce/rt-reannouce
 ```
