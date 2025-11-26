@@ -23,8 +23,9 @@ Script de reannounce para rTorrent que **reanuncia somente torrents sem peers** 
 ## Instalação passo a passo
 
 1) **Pré-requisitos**
-   - Python 3 com o módulo `requests` instalado (ex.: `python3 -m pip install requests`).
+   - Python **3.10+** com o módulo `requests` instalado (ex.: `python3 -m pip install requests`).
    - rTorrent exposto via XML-RPC (plugin `httprpc` do ruTorrent).
+   - Justificativa do requisito 3.10+: o script usa anotações de tipo com `list[str]` e o operador `str | None`, que são válidos apenas a partir do Python 3.10. Em versões 3.8/3.9 o serviço falhará com `SyntaxError` antes mesmo de contatar o rTorrent.
 
 2) **Clonar e posicionar o projeto**
    - Baixe este repositório em um diretório acessível pelo usuário que executará o serviço, por exemplo:
