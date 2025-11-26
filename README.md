@@ -20,11 +20,25 @@ Script de reannounce para rTorrent que **reanuncia somente torrents sem peers** 
 
 ---
 
-## Configuração por variáveis de ambiente
+## Instalação passo a passo
 
-Crie `/etc/rt-reannouce.env` (opcional, porém recomendado) com, por exemplo:
+1) **Pré-requisitos**
+   - Python 3 com o módulo `requests` instalado (ex.: `python3 -m pip install requests`).
+   - rTorrent exposto via XML-RPC (plugin `httprpc` do ruTorrent).
 
+2) **Clonar e posicionar o projeto**
+   - Baixe este repositório em um diretório acessível pelo usuário que executará o serviço, por exemplo:
+
+```bash
+git clone https://github.com/<seu-usuario>/reannounce-rtorrent.git
+cd reannounce-rtorrent
+chmod +x scripts/rt-reannouce/rt-reannouce
 ```
+
+3) **Configurar variáveis de ambiente**
+   - Crie `/etc/rt-reannouce.env` (opcional, porém recomendado) contendo:
+
+```ini
 RT_RTORRENT_RPC_URL="http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
 RT_RTORRENT_USERNAME="SEU_USUARIO"
 RT_RTORRENT_PASSWORD="SUA_SENHA"
@@ -32,7 +46,30 @@ RT_RTORRENT_TIMEOUT=30
 RT_TRACKER_FILTER="bj-share"
 ```
 
-O serviço carrega esse arquivo se existir, mas também funciona se você exportar as variáveis no ambiente.
+   - O serviço carrega esse arquivo se existir, mas também funciona se você exportar as variáveis no ambiente.
+
+4) **Instalar as units systemd**
+   - Copie ou crie links das units para `/etc/systemd/system/`:
+
+```bash
+sudo cp systemd/rt-reannouce.service /etc/systemd/system/
+sudo cp systemd/rt-reannouce.timer /etc/systemd/system/
+```
+
+   - Ajuste no service (`WorkingDirectory` e `ExecStart`) o caminho onde você clonou o repositório e o usuário que deve executar.
+
+5) **Recarregar systemd e habilitar o timer**
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now rt-reannouce.timer
+```
+
+Pronto: o serviço rodará a cada 30 minutos e seguirá o comportamento descrito abaixo.
+
+---
+
+## Configuração por variáveis de ambiente
 
 ### Referência rápida das variáveis
 
@@ -41,6 +78,16 @@ O serviço carrega esse arquivo se existir, mas também funciona se você export
 - `RT_RTORRENT_PASSWORD` (opcional): senha para HTTP basic auth.
 - `RT_RTORRENT_TIMEOUT` (opcional): timeout das requisições, em segundos (padrão: `30`).
 - `RT_TRACKER_FILTER` (opcional): substring para filtrar URLs de tracker (case-insensitive). Se vazia ou ausente, o script usa `"bj-share"` como padrão.
+
+Exemplo consolidado (via arquivo ou export):
+
+```ini
+RT_RTORRENT_RPC_URL="http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
+RT_RTORRENT_USERNAME="SEU_USUARIO"
+RT_RTORRENT_PASSWORD="SUA_SENHA"
+RT_RTORRENT_TIMEOUT=30
+RT_TRACKER_FILTER="bj-share"
+```
 
 ---
 
