@@ -1,8 +1,16 @@
 # reannounce-rtorrent
 
-Script de reannounce para rTorrent que anuncia novamente apenas torrents sem peers conectados ou pendentes **para um tracker específico**.
+Script de reannounce para rTorrent que **reanuncia somente torrents sem peers** para um tracker específico, definido via variável de ambiente. Ele conversa com o rTorrent pelo endpoint XML-RPC (plugin `httprpc` do ruTorrent), consulta os torrents e chama `d.tracker_announce` apenas quando o tracker corresponde ao filtro configurado.
 
-Ele utiliza o endpoint XML-RPC do plugin `httprpc` do ruTorrent para consultar torrents e enviar `d.tracker_announce` somente quando o tracker alvo corresponde ao filtro configurado.
+## Visão geral
+
+- Alvo: torrents com `peers_connected + peers_not_connected == 0`.
+- Filtro: só reanuncia se alguma URL de tracker contiver a substring de `RT_TRACKER_FILTER` (comparação case-insensitive). Se estiver vazia/não definida, o padrão é `bj-share`.
+- Chamada ao rTorrent:
+  - Lista torrents com `d.multicall2`.
+  - Busca os trackers de cada torrent com `t.multicall`.
+  - Reanuncia com `d.tracker_announce`.
+- Log: cada execução adiciona uma linha em `~/.config/rt-reannouce/rt-reannouce.log`.
 
 ## Estrutura dos arquivos
 
@@ -12,9 +20,9 @@ Ele utiliza o endpoint XML-RPC do plugin `httprpc` do ruTorrent para consultar t
 
 ---
 
-## Variáveis de Ambiente
+## Configuração por variáveis de ambiente
 
-Crie `/etc/rt-reannouce.env` com, por exemplo:
+Crie `/etc/rt-reannouce.env` (opcional, porém recomendado) com, por exemplo:
 
 ```
 RT_RTORRENT_RPC_URL="http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
@@ -24,45 +32,33 @@ RT_RTORRENT_TIMEOUT=30
 RT_TRACKER_FILTER="bj-share"
 ```
 
-O arquivo é opcional, mas recomendado. Caso não exista, o serviço ainda inicia.
+O serviço carrega esse arquivo se existir, mas também funciona se você exportar as variáveis no ambiente.
 
-### O que cada variável faz
+### Referência rápida das variáveis
 
-- `RT_RTORRENT_RPC_URL`: URL completa do endpoint XML-RPC (ex.: `https://seu.dominio/rutorrent/plugins/httprpc/action.php`). **Obrigatório.**
-- `RT_RTORRENT_USERNAME`: usuário para HTTP basic auth, se necessário. Opcional.
-- `RT_RTORRENT_PASSWORD`: senha para HTTP basic auth, se necessário. Opcional.
-- `RT_RTORRENT_TIMEOUT`: timeout das requisições, em segundos (padrão: `30`). Opcional.
-- `RT_TRACKER_FILTER`: substring usada para filtrar as URLs dos trackers (case-insensitive). Se estiver vazia ou não for definida, o script assume o valor padrão `"bj-share"`.
-
----
-
-## Como funciona
-
-1. O script chama:
-
-    ```
-    d.multicall2("", "main", "d.hash=", "d.name=", "d.peers_connected=", "d.peers_not_connected=")
-    ```
-
-2. Ele considera **somente torrents sem peers** (`peers_connected + peers_not_connected == 0`).
-3. Para cada torrent elegível, busca todas as URLs de tracker com:
-
-    ```
-    t.multicall(<hash>, "", "t.url=")
-    ```
-
-4. Apenas reanuncia quando **pelo menos uma URL de tracker contém** a substring configurada em `RT_TRACKER_FILTER` (padrão: `bj-share`).
-5. O reannounce é feito com:
-
-    ```
-    d.tracker_announce <hash>
-    ```
+- `RT_RTORRENT_RPC_URL` (obrigatório): URL completa do endpoint XML-RPC. Ex.: `https://seu.dominio/rutorrent/plugins/httprpc/action.php`.
+- `RT_RTORRENT_USERNAME` (opcional): usuário para HTTP basic auth.
+- `RT_RTORRENT_PASSWORD` (opcional): senha para HTTP basic auth.
+- `RT_RTORRENT_TIMEOUT` (opcional): timeout das requisições, em segundos (padrão: `30`).
+- `RT_TRACKER_FILTER` (opcional): substring para filtrar URLs de tracker (case-insensitive). Se vazia ou ausente, o script usa `"bj-share"` como padrão.
 
 ---
 
-## Log detalhado em `~/.config/rt-reannouce/rt-reannouce.log`
+## Fluxo de execução do script
 
-Cada execução grava uma linha no formato:
+1. Consulta todos os torrents com `d.multicall2` para obter hash, nome e contagens de peers.
+2. Seleciona apenas os torrents com `peers_connected + peers_not_connected == 0`.
+3. Para cada torrent elegível, busca todas as URLs de tracker via `t.multicall`.
+4. Reanuncia somente se pelo menos uma das URLs conter a substring configurada em `RT_TRACKER_FILTER` (padrão: `bj-share`).
+5. Executa `d.tracker_announce` para cada torrent que passa no filtro.
+6. Registra no log quantos torrents foram reanunciados e qual tracker foi alvo.
+
+---
+
+## Log detalhado
+
+- Caminho: `~/.config/rt-reannouce/rt-reannouce.log`
+- Formato de cada linha:
 
 ```
 YYYY-MM-DD HH:MM:SS | tracker=<valor-de-RT_TRACKER_FILTER-ou-default> | reannounced=<quantidade>
@@ -74,17 +70,17 @@ Exemplo:
 2025-11-25 20:21:15 | tracker=bj-share | reannounced=715
 ```
 
-O diretório `~/.config/rt-reannouce` é criado automaticamente.
+O diretório `~/.config/rt-reannouce` é criado automaticamente, se necessário.
 
 ---
 
 ## Serviço systemd
 
-Arquivo: `/etc/systemd/system/rt-reannouce.service`
+Exemplo de unit em `/etc/systemd/system/rt-reannouce.service`:
 
 ```
 [Unit]
-Description=Reannounce rTorrent torrents with zero peers for a tracker
+Description=Reannounce rTorrent torrents com zero peers para um tracker
 After=network-online.target
 Wants=network-online.target
 
@@ -105,7 +101,7 @@ WantedBy=multi-user.target
 
 ## Timer systemd (a cada 30 minutos)
 
-Arquivo: `/etc/systemd/system/rt-reannouce.timer`
+Exemplo de timer em `/etc/systemd/system/rt-reannouce.timer`:
 
 ```
 [Unit]
@@ -120,7 +116,7 @@ Unit=rt-reannouce.service
 WantedBy=timers.target
 ```
 
-Ativar:
+Para ativar:
 
 ```
 sudo systemctl daemon-reload
@@ -129,7 +125,7 @@ sudo systemctl enable --now rt-reannouce.timer
 
 ---
 
-## Alias útil
+## Alias útil para consultar o log
 
 Adicione ao `~/.bash_aliases`:
 
@@ -169,11 +165,11 @@ Esse alias mostra:
 - A última execução do script de reannounce.
 - O tracker alvo usado na execução.
 - O número de torrents reanunciados.
-- A próxima execução programada pelo timer systemd (agora a cada **30 minutos**).
+- A próxima execução programada pelo timer systemd (a cada **30 minutos**).
 
 Usa cores ANSI: título em azul claro, tracker em magenta e quantidade de torrents em amarelo.
 
-Recarregar:
+Após salvar, recarregue o arquivo de aliases:
 
 ```
 source ~/.bash_aliases
