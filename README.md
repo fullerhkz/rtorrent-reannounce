@@ -1,8 +1,16 @@
 # reannounce-rtorrent
 
-Script de reannounce para rTorrent que anuncia novamente apenas torrents sem peers conectados ou pendentes.
+Script de reannounce para rTorrent que **reanuncia somente torrents sem peers** para um tracker específico, definido via variável de ambiente. Ele conversa com o rTorrent pelo endpoint XML-RPC (plugin `httprpc` do ruTorrent), consulta os torrents e chama `d.tracker_announce` apenas quando o tracker corresponde ao filtro configurado.
 
-Ele utiliza o endpoint XML-RPC do plugin `httprpc` do ruTorrent para consultar torrents e enviar `d.tracker_announce` apenas quando necessário.
+## Visão geral
+
+- Alvo: torrents com `peers_connected + peers_not_connected == 0`.
+- Filtro: só reanuncia se alguma URL de tracker contiver a substring de `RT_TRACKER_FILTER` (comparação case-insensitive). Se estiver vazia/não definida, o padrão é `bj-share`.
+- Chamada ao rTorrent:
+  - Lista torrents com `d.multicall2`.
+  - Busca os trackers de cada torrent com `t.multicall`.
+  - Reanuncia com `d.tracker_announce`.
+- Log: cada execução adiciona uma linha em `~/.config/rt-reannouce/rt-reannouce.log`.
 
 ## Estrutura dos arquivos
 
@@ -12,71 +20,114 @@ Ele utiliza o endpoint XML-RPC do plugin `httprpc` do ruTorrent para consultar t
 
 ---
 
-## Variáveis de Ambiente
+## Instalação passo a passo
 
-Crie `/etc/rt-reannouce.env` com:
+1) **Pré-requisitos**
+   - Python 3 com o módulo `requests` instalado (ex.: `python3 -m pip install requests`).
+   - rTorrent exposto via XML-RPC (plugin `httprpc` do ruTorrent).
 
+2) **Clonar e posicionar o projeto**
+   - Baixe este repositório em um diretório acessível pelo usuário que executará o serviço, por exemplo:
+
+```bash
+git clone https://github.com/<seu-usuario>/reannounce-rtorrent.git
+cd reannounce-rtorrent
+chmod +x scripts/rt-reannouce/rt-reannouce
 ```
+
+3) **Configurar variáveis de ambiente**
+   - Crie `/etc/rt-reannouce.env` (opcional, porém recomendado) contendo:
+
+```ini
 RT_RTORRENT_RPC_URL="http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
 RT_RTORRENT_USERNAME="SEU_USUARIO"
 RT_RTORRENT_PASSWORD="SUA_SENHA"
 RT_RTORRENT_TIMEOUT=30
+RT_TRACKER_FILTER="bj-share"
 ```
 
-O arquivo é opcional, mas recomendado. Caso não exista, o serviço ainda inicia.
+   - O serviço carrega esse arquivo se existir, mas também funciona se você exportar as variáveis no ambiente.
+
+4) **Instalar as units systemd**
+   - Copie ou crie links das units para `/etc/systemd/system/`:
+
+```bash
+sudo cp systemd/rt-reannouce.service /etc/systemd/system/
+sudo cp systemd/rt-reannouce.timer /etc/systemd/system/
+```
+
+   - Ajuste no service (`WorkingDirectory` e `ExecStart`) o caminho onde você clonou o repositório e o usuário que deve executar.
+
+5) **Recarregar systemd e habilitar o timer**
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now rt-reannouce.timer
+```
+
+Pronto: o serviço rodará a cada 30 minutos e seguirá o comportamento descrito abaixo.
 
 ---
 
-## Como funciona
+## Configuração por variáveis de ambiente
 
-O script chama:
+### Referência rápida das variáveis
 
-```
-d.multicall2("", "main", "d.hash=", "d.name=", "d.peers_connected=", "d.peers_not_connected=")
-```
+- `RT_RTORRENT_RPC_URL` (obrigatório): URL completa do endpoint XML-RPC. Ex.: `https://seu.dominio/rutorrent/plugins/httprpc/action.php`.
+- `RT_RTORRENT_USERNAME` (opcional): usuário para HTTP basic auth.
+- `RT_RTORRENT_PASSWORD` (opcional): senha para HTTP basic auth.
+- `RT_RTORRENT_TIMEOUT` (opcional): timeout das requisições, em segundos (padrão: `30`).
+- `RT_TRACKER_FILTER` (opcional): substring para filtrar URLs de tracker (case-insensitive). Se vazia ou ausente, o script usa `"bj-share"` como padrão.
 
-E para cada torrent:
+Exemplo consolidado (via arquivo ou export):
 
-- Soma `peers_connected + peers_not_connected`
-- Se for `0`, envia:  
-  `d.tracker_announce <hash>`
-
-Exemplo de saída:
-
-```
-Reannounced: Nome.do.Torrent...(HASH)
-Finished. Reannounced 939 torrent(s) with zero peers.
+```ini
+RT_RTORRENT_RPC_URL="http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
+RT_RTORRENT_USERNAME="SEU_USUARIO"
+RT_RTORRENT_PASSWORD="SUA_SENHA"
+RT_RTORRENT_TIMEOUT=30
+RT_TRACKER_FILTER="bj-share"
 ```
 
 ---
 
-## Log resumido em `~/logs/rt-reannouce.log`
+## Fluxo de execução do script
 
-Cada execução grava:
+1. Consulta todos os torrents com `d.multicall2` para obter hash, nome e contagens de peers.
+2. Seleciona apenas os torrents com `peers_connected + peers_not_connected == 0`.
+3. Para cada torrent elegível, busca todas as URLs de tracker via `t.multicall`.
+4. Reanuncia somente se pelo menos uma das URLs conter a substring configurada em `RT_TRACKER_FILTER` (padrão: `bj-share`).
+5. Executa `d.tracker_announce` para cada torrent que passa no filtro.
+6. Registra no log quantos torrents foram reanunciados e qual tracker foi alvo.
+
+---
+
+## Log detalhado
+
+- Caminho: `~/.config/rt-reannouce/rt-reannouce.log`
+- Formato de cada linha:
 
 ```
-YYYY-MM-DD HH:MM:SS | reannounced=N
+YYYY-MM-DD HH:MM:SS | tracker=<valor-de-RT_TRACKER_FILTER-ou-default> | reannounced=<quantidade>
 ```
 
 Exemplo:
 
 ```
-2025-11-25 19:59:22 | reannounced=933
-2025-11-25 20:00:30 | reannounced=915
-2025-11-25 20:09:38 | reannounced=939
+2025-11-25 20:21:15 | tracker=bj-share | reannounced=715
 ```
 
-O diretório `~/logs` é criado automaticamente.
+O diretório `~/.config/rt-reannouce` é criado automaticamente, se necessário.
 
 ---
 
 ## Serviço systemd
 
-Arquivo: `/etc/systemd/system/rt-reannouce.service`
+Exemplo de unit em `/etc/systemd/system/rt-reannouce.service`:
 
 ```
 [Unit]
-Description=Reannounce rTorrent torrents with zero peers
+Description=Reannounce rTorrent torrents com zero peers para um tracker
 After=network-online.target
 Wants=network-online.target
 
@@ -95,23 +146,24 @@ WantedBy=multi-user.target
 
 ---
 
-## Timer systemd
+## Timer systemd (a cada 30 minutos)
 
-Arquivo: `/etc/systemd/system/rt-reannouce.timer`
+Exemplo de timer em `/etc/systemd/system/rt-reannouce.timer`:
 
 ```
 [Unit]
-Description=Run rt-reannouce every hour
+Description=Reannounce rTorrent torrents without peers every 30 minutes
 
 [Timer]
-OnCalendar=hourly
-Persistent=true
+OnBootSec=5min
+OnUnitActiveSec=30min
+Unit=rt-reannouce.service
 
 [Install]
 WantedBy=timers.target
 ```
 
-Ativar:
+Para ativar:
 
 ```
 sudo systemctl daemon-reload
@@ -120,35 +172,54 @@ sudo systemctl enable --now rt-reannouce.timer
 
 ---
 
-## Alias útil
+## Alias útil para consultar o log
 
 Adicione ao `~/.bash_aliases`:
 
 ```
 alias rt-reannounce-log='
- echo "=== LOG DO REANNOUNCE rTorrent ===";
- LAST_LINE=$(tail -n 1 ~/logs/rt-reannouce.log 2>/dev/null);
- LAST_TS=$(echo "$LAST_LINE" | cut -d"|" -f1 | xargs);
- LAST_COUNT=$(echo "$LAST_LINE" | grep -oP "reannounced=\K\d+");
- NEXT=$(systemctl list-timers | grep rt-reannouce | awk "{print \$3, \$4, \$5, \$6, \$7}");
- echo "Última execução: $LAST_TS";
- echo "Torrents reanunciados: $LAST_COUNT";
- echo "Próxima execução: $NEXT";
+    echo
+    echo -e "\033[1;36m=== LOG DO REANNOUNCE rTorrent ===\033[0m"
+    LOG_FILE="$HOME/.config/rt-reannouce/rt-reannouce.log"
+
+    if [[ ! -f "$LOG_FILE" ]]; then
+        echo "Nenhuma execução registrada ainda."
+    else
+        last_line=$(tail -n 1 "$LOG_FILE")
+
+        # 1) Timestamp: tudo antes do primeiro "|"
+        last_time=$(echo "$last_line" | cut -d"|" -f1 | sed "s/^ *//;s/ *$//")
+
+        # 2) Tracker: o que vier depois de tracker= até antes do próximo "|"
+        last_tracker=$(echo "$last_line" | sed -n "s/.*tracker=\([^|]*\).*/\1/p" | sed "s/^ *//;s/ *$//")
+
+        # 3) Quantidade: depois de reannounced=
+        last_count=$(echo "$last_line" | sed -n "s/.*reannounced=\([0-9]\+\).*/\1/p")
+
+        echo "Última execução: $last_time"
+        echo -e "Tracker: \033[1;35m$last_tracker\033[0m"
+        echo -e "Torrents reanunciados: \033[1;33m$last_count\033[0m"
+    fi
+
+    echo -n "Próxima execução: "
+    systemctl list-timers rt-reannouce.timer --no-pager 2>/dev/null | awk "NR==2"
+    echo
 '
 ```
 
-Recarregar:
+Esse alias mostra:
+
+- A última execução do script de reannounce.
+- O tracker alvo usado na execução.
+- O número de torrents reanunciados.
+- A próxima execução programada pelo timer systemd (a cada **30 minutos**).
+
+Usa cores ANSI: título em azul claro, tracker em magenta e quantidade de torrents em amarelo.
+
+Após salvar, recarregue o arquivo de aliases:
 
 ```
 source ~/.bash_aliases
-```
-
-Exemplo de saída:
-
-```
-Última execução: 2025-11-25 20:09:38
-Torrents reanunciados: 939
-Próxima execução: Tue 2025-11-25 21:00:00 -03
 ```
 
 ---
@@ -156,4 +227,3 @@ Próxima execução: Tue 2025-11-25 21:00:00 -03
 ## Licença
 
 Livre uso.
-

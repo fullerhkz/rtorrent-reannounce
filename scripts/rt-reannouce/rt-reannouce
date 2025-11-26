@@ -1,159 +1,314 @@
 #!/usr/bin/env python3
 """
-Reannounce rTorrent torrents that currently have no peers.
+Reannounce rTorrent torrents that currently have no peers for a specific tracker.
 
 This script queries rTorrent over XML-RPC (commonly exposed via the ruTorrent
-httprpc plugin) and triggers a tracker announce for any torrent that has zero
-connected or queued peers. Connection details are supplied through environment
-variables so credentials never live in the script itself.
+httprpc plugin) and triggers a tracker announce for any torrent that:
+
+    * currently has zero peers (connected + queued) AND
+    * has at least one tracker whose URL matches a filter (substring).
+
+Connection details are supplied through environment variables so credentials
+never live in the script itself.
 
 Environment variables:
-    RT_RTORRENT_RPC_URL   (required) Full XML-RPC endpoint, e.g.:
-                           https://example.com/rutorrent/plugins/httprpc/action.php
-    RT_RTORRENT_USERNAME  (optional) HTTP basic auth username.
-    RT_RTORRENT_PASSWORD  (optional) HTTP basic auth password.
-    RT_RTORRENT_TIMEOUT   (optional) Request timeout in seconds (default: 30).
+    RT_RTORRENT_RPC_URL    (required) Full XML-RPC endpoint, e.g.:
+                            https://example.com/rutorrent/plugins/httprpc/action.php
+    RT_RTORRENT_USERNAME   (optional) HTTP basic auth username.
+    RT_RTORRENT_PASSWORD   (optional) HTTP basic auth password.
+    RT_RTORRENT_TIMEOUT    (optional) Request timeout in seconds (default: 30).
+    RT_TRACKER_FILTER      (optional) Substring used to match tracker URLs.
+                            Example for bj-share: "bj-share"
+                            If empty, defaults to "bj-share".
 """
 
 import os
 import sys
-import xmlrpc.client
-from typing import List, Sequence, Tuple
-import requests
+import time
+from typing import Any, List, Sequence
+
+try:
+    import requests
+except ImportError as exc:
+    print(
+        "This script requires the 'requests' library. Install it with:\n"
+        "    pip install requests",
+        file=sys.stderr,
+    )
+    raise SystemExit(1) from exc
+
+from xmlrpc.client import dumps as xmlrpc_dumps, loads as xmlrpc_loads, Fault as XmlRpcFault
 
 
-class RequestsTransport:
-    """XML-RPC transport that delegates HTTP calls to ``requests``."""
+class RtorrentError(RuntimeError):
+    """Generic rTorrent / XML-RPC error."""
 
-    def __init__(self, session: requests.Session, timeout: float) -> None:
-        self.session = session
+
+class RtorrentClient:
+    """Minimal XML-RPC client for rTorrent over HTTP(S)."""
+
+    def __init__(
+        self,
+        url: str,
+        username: str | None = None,
+        password: str | None = None,
+        timeout: int = 30,
+    ) -> None:
+        self.url = url
         self.timeout = timeout
+        self.session = requests.Session()
+        if username:
+            self.session.auth = (username, password or "")
 
-    def __call__(self, url: str, method: str, params: Sequence) -> Tuple:
-        body = xmlrpc.client.dumps(params, methodname=method)
-        response = self.session.post(
-            url,
-            data=body,
-            headers={"Content-Type": "text/xml"},
-            timeout=self.timeout,
-        )
-        response.raise_for_status()
-        payload, _ = xmlrpc.client.loads(response.content)
-        return payload
+    def call(self, method: str, *params: Any) -> Any:
+        """Call a single XML-RPC method on rTorrent."""
+        body = xmlrpc_dumps(params, methodname=method, allow_none=True)
+        headers = {"Content-Type": "text/xml"}
+
+        try:
+            resp = self.session.post(self.url, data=body, headers=headers, timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise RtorrentError(f"HTTP error talking to rTorrent: {exc}") from exc
+
+        if resp.status_code != 200:
+            raise RtorrentError(
+                f"rTorrent XML-RPC HTTP {resp.status_code}: {resp.text[:200]!r}"
+            )
+
+        try:
+            result, method_name = xmlrpc_loads(resp.content)
+        except Exception as exc:  # noqa: BLE001
+            raise RtorrentError(f"Failed to parse XML-RPC response: {exc}") from exc
+
+        if len(result) == 1:
+            return result[0]
+        return result
 
 
-def get_env(name: str, default: str = "") -> str:
-    value = os.getenv(name, default)
-    return value.strip()
+def get_env_config() -> dict:
+    """Load configuration from environment variables."""
+    url = os.environ.get("RT_RTORRENT_RPC_URL", "").strip()
+    if not url:
+        print("ERROR: RT_RTORRENT_RPC_URL is not set.", file=sys.stderr)
+        raise SystemExit(1)
 
+    username = os.environ.get("RT_RTORRENT_USERNAME") or None
+    password = os.environ.get("RT_RTORRENT_PASSWORD") or None
 
-def build_rpc_client() -> Tuple[str, RequestsTransport]:
-    rpc_url = get_env("RT_RTORRENT_RPC_URL")
-    if not rpc_url:
-        raise SystemExit("RT_RTORRENT_RPC_URL must be set")
-
-    username = get_env("RT_RTORRENT_USERNAME")
-    password = get_env("RT_RTORRENT_PASSWORD")
-    timeout_str = get_env("RT_RTORRENT_TIMEOUT", "30")
-
+    timeout_raw = os.environ.get("RT_RTORRENT_TIMEOUT", "").strip() or "30"
     try:
-        timeout = float(timeout_str)
+        timeout = int(timeout_raw)
     except ValueError:
-        raise SystemExit("RT_RTORRENT_TIMEOUT must be a number")
+        timeout = 30
 
-    session = requests.Session()
-    if username or password:
-        session.auth = (username, password)
+    tracker_filter = os.environ.get("RT_TRACKER_FILTER", "").strip()
+    # Default to bj-share if user didn't explicitly override
+    if tracker_filter == "":
+        tracker_filter = "bj-share"
 
-    return rpc_url, RequestsTransport(session, timeout)
+    return {
+        "url": url,
+        "username": username,
+        "password": password,
+        "timeout": timeout,
+        "tracker_filter": tracker_filter,
+    }
 
 
-def fetch_torrents(rpc_url: str, transport: RequestsTransport) -> List[Tuple[str, str, int, int]]:
-    """Fetch torrents via d.multicall2, handling the XML-RPC return format."""
-    result = transport(
-        rpc_url,
-        "d.multicall2",
-        (
-            "",  # default view
-            "main",
-            "d.hash=",
-            "d.name=",
-            "d.peers_connected=",
-            "d.peers_not_connected=",
-        ),
+def fetch_torrents_without_peers(client: RtorrentClient) -> list[dict]:
+    """
+    Return a list of torrents that currently have zero peers.
+
+    Each entry is a dict:
+        {
+          "hash": <str>,
+          "name": <str>,
+          "peers_connected": <int>,
+          "peers_not_connected": <int>,
+        }
+    """
+    method = "d.multicall2"
+    # view="" (all torrents), then the list of fields
+    params: Sequence[Any] = (
+        "",
+        "main",
+        "d.hash=",
+        "d.name=",
+        "d.peers_connected=",
+        "d.peers_not_connected=",
     )
 
-    # xmlrpc.client.loads usually returns something like: ([ [hash, name, pc, pnc], ... ],)
-    if isinstance(result, (list, tuple)) and len(result) == 1 and isinstance(result[0], (list, tuple)):
-        entries = result[0]
-    else:
-        entries = result
+    try:
+        rows: List[List[Any]] = client.call(method, *params)
+    except XmlRpcFault as exc:
+        raise RtorrentError(f"XML-RPC fault calling {method}: {exc}") from exc
 
-    torrents: List[Tuple[str, str, int, int]] = []
-    for entry in entries:
-        if not isinstance(entry, (list, tuple)) or len(entry) < 4:
+    torrents: list[dict] = []
+    for row in rows:
+        try:
+            thash, name, peers_conn, peers_not = row
+        except ValueError:
             continue
 
-        torrent_hash, name, peers_connected, peers_not_connected = entry[:4]
+        try:
+            peers_conn = int(peers_conn)
+            peers_not = int(peers_not)
+        except (TypeError, ValueError):
+            continue
+
+        if peers_conn + peers_not > 0:
+            continue
+
         torrents.append(
-            (
-                str(torrent_hash),
-                str(name),
-                int(peers_connected),
-                int(peers_not_connected),
-            )
+            {
+                "hash": thash,
+                "name": name,
+                "peers_connected": peers_conn,
+                "peers_not_connected": peers_not,
+            }
         )
 
     return torrents
 
 
-def reannounce_torrent(rpc_url: str, transport: RequestsTransport, torrent_hash: str) -> None:
-    transport(rpc_url, "d.tracker_announce", (torrent_hash,))
+def fetch_tracker_urls_for_torrent(client: RtorrentClient, thash: str) -> list[str]:
+    """
+    Fetch all tracker URLs for a given torrent hash using t.multicall.
+
+    Returns a list like: ["https://tracker1/announce", "https://tracker2/announce", ...]
+    """
+    method = "t.multicall"
+    params: Sequence[Any] = (
+        thash,
+        "",
+        "t.url=",
+    )
+
+    try:
+        rows: List[List[Any]] = client.call(method, *params)
+    except XmlRpcFault as exc:
+        raise RtorrentError(f"XML-RPC fault calling {method} for hash {thash}: {exc}") from exc
+
+    urls: list[str] = []
+    for row in rows:
+        if not row:
+            continue
+        url = row[0]
+        if isinstance(url, str):
+            urls.append(url)
+    return urls
+
+
+def should_reannounce_for_tracker(urls: list[str], tracker_filter: str) -> bool:
+    """
+    Decide whether to reannounce based on tracker URLs and filter substring.
+
+    Matching is case-insensitive and uses simple substring containment.
+    """
+    if not tracker_filter:
+        return True
+
+    flt = tracker_filter.lower()
+    for url in urls:
+        if flt in url.lower():
+            return True
+    return False
+
+
+def reannounce_torrent(client: RtorrentClient, thash: str) -> None:
+    """Trigger tracker announce for a single torrent hash."""
+    method = "d.tracker_announce"
+    try:
+        client.call(method, thash)
+    except XmlRpcFault as exc:
+        raise RtorrentError(f"XML-RPC fault calling {method} for hash {thash}: {exc}") from exc
+
+
+def write_log(reannounced: list[dict], tracker_filter: str) -> None:
+    """
+    Append a log line with timestamp, tracker filter and number of torrents reannounced.
+
+    Example:
+        2025-11-25 20:21:15 | tracker=bj-share | reannounced=715
+    """
+    ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+    tracker_label = tracker_filter or "all-trackers"
+
+    try:
+        home = os.path.expanduser("~")
+        log_dir = os.path.join(home, ".config", "rt-reannouce")
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "rt-reannouce.log")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(
+                f"{ts} | tracker={tracker_label} | reannounced={len(reannounced)}\n"
+            )
+    except Exception as exc:  # noqa: BLE001
+        print(f"Failed to write log file: {exc}", file=sys.stderr)
 
 
 def main() -> int:
-    try:
-        rpc_url, transport = build_rpc_client()
-    except SystemExit as exc:
-        print(exc, file=sys.stderr)
-        return 1
+    cfg = get_env_config()
+    tracker_filter = cfg["tracker_filter"]
+
+    print(
+        f"[INFO] Connecting to rTorrent XML-RPC at {cfg['url']} "
+        f"(timeout={cfg['timeout']}s, tracker_filter={tracker_filter!r})"
+    )
+
+    client = RtorrentClient(
+        cfg["url"],
+        username=cfg["username"],
+        password=cfg["password"],
+        timeout=cfg["timeout"],
+    )
 
     try:
-        torrents = fetch_torrents(rpc_url, transport)
-    except requests.RequestException as exc:
-        print(f"Failed to reach rTorrent: {exc}", file=sys.stderr)
-        return 1
-    except Exception as exc:
-        print(f"Unexpected response from rTorrent: {exc}", file=sys.stderr)
+        torrents = fetch_torrents_without_peers(client)
+    except RtorrentError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
 
-    reannounced = 0
-    for torrent_hash, name, peers_connected, peers_not_connected in torrents:
-        if peers_connected + peers_not_connected == 0:
-            try:
-                reannounce_torrent(rpc_url, transport, torrent_hash)
-                reannounced += 1
-                print(f"Reannounced: {name} ({torrent_hash})")
-            except Exception as exc:
-                print(f"Unexpected error reannouncing {name}: {exc}", file=sys.stderr)
+    print(f"[INFO] Found {len(torrents)} torrents with zero peers.")
 
-    print(f"Finished. Reannounced {reannounced} torrent(s) with zero peers.")
+    reannounced: list[dict] = []
 
-    # Simple log in ~/logs/rt-reannouce.log
-    try:
-        from datetime import datetime
+    for t in torrents:
+        thash = t["hash"]
+        name = t["name"]
 
-        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        log_dir = os.path.expanduser("~/logs")
-        os.makedirs(log_dir, exist_ok=True)
-        log_path = os.path.join(log_dir, "rt-reannouce.log")
+        try:
+            urls = fetch_tracker_urls_for_torrent(client, thash)
+        except RtorrentError as exc:
+            print(
+                f"[WARN] Failed to fetch trackers for {thash} ({name}): {exc}",
+                file=sys.stderr,
+            )
+            continue
 
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(f"{ts} | reannounced={reannounced}\n")
+        if not urls:
+            print(f"[DEBUG] No trackers for {thash} ({name}), skipping.")
+            continue
 
-    except Exception as exc:
-        print(f"Failed to write log file: {exc}", file=sys.stderr)
+        if not should_reannounce_for_tracker(urls, tracker_filter):
+            continue
 
+        print(f"[INFO] Reannouncing {thash} | {name} | trackers={', '.join(urls)}")
+        try:
+            reannounce_torrent(client, thash)
+        except RtorrentError as exc:
+            print(
+                f"[WARN] Failed to reannounce {thash} ({name}): {exc}",
+                file=sys.stderr,
+            )
+            continue
+
+        reannounced.append(t)
+
+    print(
+        f"[INFO] Done. Reannounced {len(reannounced)} torrents for tracker filter {tracker_filter!r}."
+    )
+    write_log(reannounced, tracker_filter)
     return 0
 
 
