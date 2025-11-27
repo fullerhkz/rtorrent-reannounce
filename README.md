@@ -27,6 +27,13 @@ Script de reannounce para rTorrent que **reanuncia somente torrents sem peers** 
    - rTorrent exposto via XML-RPC (plugin `httprpc` do ruTorrent).
    - Justificativa do requisito 3.10+: o script usa anotações de tipo com `list[str]` e o operador `str | None`, que são válidos apenas a partir do Python 3.10. Em versões 3.8/3.9 o serviço falhará com `SyntaxError` antes mesmo de contatar o rTorrent.
 
+   Comandos sugeridos:
+
+   ```bash
+   python3 --version
+   python3 -m pip install --user requests
+   ```
+
 2) **Clonar e posicionar o projeto**
    - Baixe este repositório em um diretório acessível pelo usuário que executará o serviço, por exemplo:
 
@@ -48,6 +55,18 @@ RT_TRACKER_FILTER="bj-share"
 ```
 
    - O serviço carrega esse arquivo se existir, mas também funciona se você exportar as variáveis no ambiente.
+
+   Comando sugerido para criar o arquivo:
+
+   ```bash
+   sudo tee /etc/rt-reannouce.env >/dev/null <<'EOF'
+   RT_RTORRENT_RPC_URL="http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
+   RT_RTORRENT_USERNAME="SEU_USUARIO"
+   RT_RTORRENT_PASSWORD="SUA_SENHA"
+   RT_RTORRENT_TIMEOUT=30
+   RT_TRACKER_FILTER="bj-share"
+   EOF
+   ```
 
 4) **Instalar as units systemd**
    - Copie ou crie links das units para `/etc/systemd/system/`:
