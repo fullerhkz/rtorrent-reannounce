@@ -56,10 +56,11 @@ RT_TRACKER_FILTER="bj-share"
 
    - O serviço carrega esse arquivo se existir, mas também funciona se você exportar as variáveis no ambiente.
 
-   Comando sugerido para criar o arquivo:
+   Comando sugerido para criar o arquivo **executando como o mesmo usuário que roda o rTorrent** (não use `sudo` diretamente; o root já consegue ler o arquivo):
 
    ```bash
-   sudo tee /etc/rt-reannouce.env >/dev/null <<'EOF'
+   umask 077
+   tee /etc/rt-reannouce.env >/dev/null <<'EOF'
    RT_RTORRENT_RPC_URL="http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
    RT_RTORRENT_USERNAME="SEU_USUARIO"
    RT_RTORRENT_PASSWORD="SUA_SENHA"
@@ -67,6 +68,8 @@ RT_TRACKER_FILTER="bj-share"
    RT_TRACKER_FILTER="bj-share"
    EOF
    ```
+
+   O `umask 077` garante que o arquivo seja criado com permissões `-rw-------` (0600), evitando que outros usuários locais leiam as credenciais.
 
 4) **Instalar as units systemd**
    - Copie ou crie links das units para `/etc/systemd/system/`:
