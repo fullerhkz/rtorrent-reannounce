@@ -1,156 +1,159 @@
 # reannounce-rtorrent
 
+![Python](https://img.shields.io/badge/python-3.10+-blue)
+![License](https://img.shields.io/badge/license-MIT-blue)
+![Platform](https://img.shields.io/badge/platform-linux-lightgrey)
+
 Script de reannounce para rTorrent que **reanuncia somente torrents sem peers** para um tracker específico, definido via variável de ambiente. Ele conversa com o rTorrent pelo endpoint XML-RPC (plugin `httprpc` do ruTorrent), consulta os torrents e chama `d.tracker_announce` apenas quando o tracker corresponde ao filtro configurado.
+
+> [!IMPORTANT]
+> A variável `RT_TRACKER_FILTER` deve ser configurada com o nome do seu tracker antes de usar o script. O valor padrão `NOME_DO_TRACKER` é apenas um placeholder e **deve ser substituído**.
 
 ## Visão geral
 
-- Alvo: torrents com `peers_connected + peers_not_connected == 0`.
-- Filtro: só reanuncia se alguma URL de tracker contiver a substring de `RT_TRACKER_FILTER` (comparação case-insensitive). Se estiver vazia/não definida, o padrão é `bj-share`.
-- Chamada ao rTorrent:
+- **Alvo:** torrents com `peers_connected + peers_not_connected == 0`.
+- **Filtro:** só reanuncia se alguma URL de tracker contiver a substring de `RT_TRACKER_FILTER` (comparação case-insensitive).
+- **Chamada ao rTorrent:**
   - Lista torrents com `d.multicall2`.
   - Busca os trackers de cada torrent com `t.multicall`.
   - Reanuncia com `d.tracker_announce`.
-- Log: cada execução adiciona uma linha em `~/.config/rt-reannouce/rt-reannouce.log`.
+- **Log:** cada execução adiciona uma linha em `~/.config/rt-reannouce/rt-reannouce.log`.
+
+## Como funciona
+
+```mermaid
+flowchart TD
+    A[Início] --> B[Carregar variáveis de ambiente]
+    B --> C[Conectar ao rTorrent via XML-RPC]
+    C --> D{Conexão OK?}
+    D -->|Não| E[Erro: falha na conexão]
+    D -->|Sim| F["Buscar torrents com d.multicall2"]
+    F --> G["Filtrar: peers_connected + peers_not_connected == 0"]
+    G --> H[Para cada torrent elegível]
+    H --> I["Buscar URLs de tracker via t.multicall"]
+    I --> J{URL contém RT_TRACKER_FILTER?}
+    J -->|Não| K[Pular torrent]
+    J -->|Sim| L["Executar d.tracker_announce"]
+    K --> M{Mais torrents?}
+    L --> M
+    M -->|Sim| H
+    M -->|Não| N[Gravar log + resumo]
+    N --> O[Fim]
+```
 
 ## Estrutura dos arquivos
 
-- `scripts/rt-reannouce/rt-reannouce`
-- `systemd/rt-reannouce.service`
-- `systemd/rt-reannouce.timer`
+```
+├── scripts/rt-reannouce/rt-reannouce    ← script Python principal
+├── systemd/rt-reannouce.service         ← unit systemd (oneshot)
+├── systemd/rt-reannouce.timer           ← timer systemd (hourly)
+└── README.md
+```
+
+---
+
+## Requisitos
+
+- **Debian/Ubuntu** (ou qualquer distribuição Linux com systemd)
+- **Python 3.10+** (o script usa `list[str]` e `str | None`, incompatíveis com versões anteriores)
+- Biblioteca `requests` para Python
+- rTorrent exposto via XML-RPC (plugin `httprpc` do ruTorrent)
+- Permissão para executar scripts e registrar serviços systemd
+
+### Instalar dependências
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-pip
+python3 --version
+python3 -m pip install --user requests
+```
 
 ---
 
 ## Instalação passo a passo
 
-1) **Pré-requisitos**
-   - Python **3.10+** com o módulo `requests` instalado (ex.: `python3 -m pip install requests`).
-   - rTorrent exposto via XML-RPC (plugin `httprpc` do ruTorrent).
-   - Justificativa do requisito 3.10+: o script usa anotações de tipo com `list[str]` e o operador `str | None`, que são válidos apenas a partir do Python 3.10. Em versões 3.8/3.9 o serviço falhará com `SyntaxError` antes mesmo de contatar o rTorrent.
-
-   Comandos sugeridos:
-
-   ```bash
-   python3 --version
-   python3 -m pip install --user requests
-   ```
-
-2) **Clonar e posicionar o projeto**
-   - Baixe este repositório em um diretório acessível pelo usuário que executará o serviço, por exemplo:
+### 1. Clonar e posicionar o projeto
 
 ```bash
-git clone https://github.com/fullerhkz/reannounce-rtorrent.git
-cd reannounce-rtorrent
+git clone https://github.com/fullerhkz/rtorrent-reannounce.git
+cd rtorrent-reannounce
 chmod +x scripts/rt-reannouce/rt-reannouce
 ```
 
-3) **Configurar variáveis de ambiente**
-   - Crie `/etc/rt-reannouce.env` (opcional, porém recomendado) contendo:
+### 2. Configurar variáveis de ambiente
 
-```ini
+Crie `/etc/rt-reannouce.env` contendo:
+
+```bash
+umask 077
+tee /etc/rt-reannouce.env >/dev/null <<'EOF'
 RT_RTORRENT_RPC_URL="http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
 RT_RTORRENT_USERNAME="SEU_USUARIO"
 RT_RTORRENT_PASSWORD="SUA_SENHA"
 RT_RTORRENT_TIMEOUT=30
-RT_TRACKER_FILTER="bj-share"
+RT_TRACKER_FILTER="NOME_DO_TRACKER"
+EOF
 ```
 
-   - O serviço carrega esse arquivo se existir, mas também funciona se você exportar as variáveis no ambiente.
+> [!CAUTION]
+> **Substitua `NOME_DO_TRACKER`** pelo trecho identificador da URL do seu tracker (ex.: `meu-tracker`). O script não funcionará corretamente com o valor padrão.
 
-   Comando sugerido para criar o arquivo **executando como o mesmo usuário que roda o rTorrent** (não use `sudo` diretamente; o root já consegue ler o arquivo):
+O `umask 077` garante que o arquivo seja criado com permissões `-rw-------` (0600), evitando que outros usuários locais leiam as credenciais.
 
-   ```bash
-   umask 077
-   tee /etc/rt-reannouce.env >/dev/null <<'EOF'
-   RT_RTORRENT_RPC_URL="http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
-   RT_RTORRENT_USERNAME="SEU_USUARIO"
-   RT_RTORRENT_PASSWORD="SUA_SENHA"
-   RT_RTORRENT_TIMEOUT=30
-   RT_TRACKER_FILTER="bj-share"
-   EOF
-   ```
-
-   O `umask 077` garante que o arquivo seja criado com permissões `-rw-------` (0600), evitando que outros usuários locais leiam as credenciais.
-
-4) **Instalar as units systemd**
-   - Copie ou crie links das units para `/etc/systemd/system/`:
+### 3. Instalar as units systemd
 
 ```bash
 sudo cp systemd/rt-reannouce.service /etc/systemd/system/
 sudo cp systemd/rt-reannouce.timer /etc/systemd/system/
 ```
 
-   - Ajuste no service (`WorkingDirectory` e `ExecStart`) o caminho onde você clonou o repositório e o usuário que deve executar.
+Ajuste no `.service` os campos `WorkingDirectory`, `ExecStart` e `User` conforme o caminho onde você clonou o repositório e o usuário que deve executar.
 
-5) **Recarregar systemd e habilitar o timer**
+### 4. Recarregar systemd e habilitar o timer
 
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now rt-reannouce.timer
 ```
 
-Pronto: o serviço rodará a cada 30 minutos e seguirá o comportamento descrito abaixo.
+---
+
+## Variáveis de ambiente
+
+| Variável | Padrão | Obrigatória | Descrição |
+|----------|--------|:-----------:|-----------|
+| `RT_RTORRENT_RPC_URL` | *(vazio)* | **Sim** | URL completa do endpoint XML-RPC do rTorrent |
+| `RT_RTORRENT_USERNAME` | *(vazio)* | Não | Usuário para HTTP basic auth |
+| `RT_RTORRENT_PASSWORD` | *(vazio)* | Não | Senha para HTTP basic auth |
+| `RT_RTORRENT_TIMEOUT` | `30` | Não | Timeout das requisições em segundos |
+| `RT_TRACKER_FILTER` | `NOME_DO_TRACKER` | **Sim** | Substring para filtrar URLs de tracker (case-insensitive) |
+
+> [!WARNING]
+> `RT_TRACKER_FILTER` deve ser alterado obrigatoriamente. O valor padrão é um placeholder. Substitua pelo trecho que identifica a URL do seu tracker.
 
 ---
 
-## Configuração por variáveis de ambiente
+## Configuração com systemd
 
-### Referência rápida das variáveis
+### Arquivos de ambiente: `.env` vs `/etc/rt-reannouce.env`
 
-- `RT_RTORRENT_RPC_URL` (obrigatório): URL completa do endpoint XML-RPC. Ex.: `https://seu.dominio/rutorrent/plugins/httprpc/action.php`.
-- `RT_RTORRENT_USERNAME` (opcional): usuário para HTTP basic auth.
-- `RT_RTORRENT_PASSWORD` (opcional): senha para HTTP basic auth.
-- `RT_RTORRENT_TIMEOUT` (opcional): timeout das requisições, em segundos (padrão: `30`).
-- `RT_TRACKER_FILTER` (opcional): substring para filtrar URLs de tracker (case-insensitive). Se vazia ou ausente, o script usa `"bj-share"` como padrão.
+- **Execução manual**: carregue as variáveis e execute:
+  ```bash
+  set -a
+  source /etc/rt-reannouce.env
+  set +a
+  ./scripts/rt-reannouce/rt-reannouce
+  ```
+- **Execução via systemd**: o service usa `EnvironmentFile=-/etc/rt-reannouce.env` (sem `export`, apenas `VAR=VAL`).
 
-Exemplo consolidado (via arquivo ou export):
+### Serviço systemd (template)
+
+O arquivo `systemd/rt-reannouce.service` deste repositório:
 
 ```ini
-RT_RTORRENT_RPC_URL="http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
-RT_RTORRENT_USERNAME="SEU_USUARIO"
-RT_RTORRENT_PASSWORD="SUA_SENHA"
-RT_RTORRENT_TIMEOUT=30
-RT_TRACKER_FILTER="bj-share"
-```
-
----
-
-## Fluxo de execução do script
-
-1. Consulta todos os torrents com `d.multicall2` para obter hash, nome e contagens de peers.
-2. Seleciona apenas os torrents com `peers_connected + peers_not_connected == 0`.
-3. Para cada torrent elegível, busca todas as URLs de tracker via `t.multicall`.
-4. Reanuncia somente se pelo menos uma das URLs conter a substring configurada em `RT_TRACKER_FILTER` (padrão: `bj-share`).
-5. Executa `d.tracker_announce` para cada torrent que passa no filtro.
-6. Registra no log quantos torrents foram reanunciados e qual tracker foi alvo.
-
----
-
-## Log detalhado
-
-- Caminho: `~/.config/rt-reannouce/rt-reannouce.log`
-- Formato de cada linha:
-
-```
-YYYY-MM-DD HH:MM:SS | tracker=<valor-de-RT_TRACKER_FILTER-ou-default> | reannounced=<quantidade>
-```
-
-Exemplo:
-
-```
-2025-11-25 20:21:15 | tracker=bj-share | reannounced=715
-```
-
-O diretório `~/.config/rt-reannouce` é criado automaticamente, se necessário.
-
----
-
-## Serviço systemd
-
-Exemplo de unit em `/etc/systemd/system/rt-reannouce.service`:
-
-```
 [Unit]
-Description=Reannounce rTorrent torrents com zero peers para um tracker
+Description=Reannounce rTorrent torrents with zero peers
 After=network-online.target
 Wants=network-online.target
 
@@ -167,30 +170,122 @@ StandardError=journal
 WantedBy=multi-user.target
 ```
 
----
+> Substitua `SEU_USUARIO` pelo seu nome de usuário e ajuste os paths conforme onde clonou o repositório.
 
-## Timer systemd (a cada 30 minutos)
+### Timer systemd (template)
 
-Exemplo de timer em `/etc/systemd/system/rt-reannouce.timer`:
+O arquivo `systemd/rt-reannouce.timer`:
 
-```
+```ini
 [Unit]
-Description=Reannounce rTorrent torrents without peers every 30 minutes
+Description=Hourly reannounce for rTorrent torrents without peers
 
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=30min
+OnCalendar=hourly
+Persistent=true
 Unit=rt-reannouce.service
 
 [Install]
 WantedBy=timers.target
 ```
 
-Para ativar:
+### Ativar e validar
+
+```bash
+# Recarregar systemd
+sudo systemctl daemon-reload
+
+# Habilitar e iniciar o timer
+sudo systemctl enable --now rt-reannouce.timer
+
+# Testar o serviço manualmente
+sudo systemctl start rt-reannouce.service
+sudo systemctl status rt-reannouce.service
+
+# Verificar timer
+systemctl list-timers | grep rt-reannouce
+```
+
+---
+
+## Exemplo de saída
 
 ```
-sudo systemctl daemon-reload
-sudo systemctl enable --now rt-reannouce.timer
+[INFO] Connecting to rTorrent XML-RPC at http://127.0.0.1/rutorrent/plugins/httprpc/action.php (timeout=30s, tracker_filter='meu-tracker')
+[INFO] Found 42 torrents with zero peers.
+[INFO] Reannouncing ABC123... | Ubuntu.24.04.Server.ISO | trackers=https://tracker.exemplo.com/announce
+[INFO] Reannouncing DEF456... | Debian.12.DVD.ISO | trackers=https://tracker.exemplo.com/announce
+[INFO] Done. Reannounced 2 torrents for tracker filter 'meu-tracker'.
+```
+
+### Códigos de saída
+
+| Código | Significado |
+|--------|-------------|
+| `0` | Execução bem-sucedida ou nada a fazer |
+| `1` | Variáveis obrigatórias ou dependências ausentes (`RT_RTORRENT_RPC_URL` / `requests`) |
+
+---
+
+## Log detalhado
+
+- **Caminho:** `~/.config/rt-reannouce/rt-reannouce.log`
+- **Formato:**
+
+```
+YYYY-MM-DD HH:MM:SS | tracker=<valor-de-RT_TRACKER_FILTER> | reannounced=<quantidade>
+```
+
+Exemplo:
+
+```
+2025-11-25 20:21:15 | tracker=meu-tracker | reannounced=715
+```
+
+O diretório `~/.config/rt-reannouce` é criado automaticamente, se necessário.
+
+---
+
+## Segurança
+
+| Camada | Mecanismo | Detalhes |
+|--------|-----------|----------|
+| **Credenciais** | Arquivo `.env` externo | Credenciais ficam fora do script, em `/etc/rt-reannouce.env` com permissão `0600` |
+| **Rede** | Conexão local | Pode usar `127.0.0.1` para evitar exposição externa |
+| **Sessão HTTP** | `requests.Session` | Conexão reutilizada com basic auth |
+| **Variáveis obrigatórias** | Validação no início | Script aborta se `RT_RTORRENT_RPC_URL` não estiver definida |
+
+### Recomendações
+
+- Crie o `.env` com `umask 077` para permissões `0600`
+- Nunca coloque credenciais diretamente no script
+- Use `127.0.0.1` sempre que possível
+
+---
+
+## Solução de problemas
+
+| Problema | Causa | Solução |
+|----------|-------|---------|
+| `RT_RTORRENT_RPC_URL is not set` | Variável não configurada | Defina no `.env` ou export manual |
+| `SyntaxError` ao iniciar | Python < 3.10 | Atualize para Python 3.10+: `python3 --version` |
+| `requests` não encontrado | Biblioteca não instalada | `python3 -m pip install --user requests` |
+| Falha de conexão HTTP | URL ou porta incorreta | Verifique `RT_RTORRENT_RPC_URL` e teste com `curl` |
+| `NOME_DO_TRACKER` nos logs | Placeholder não substituído | Edite `/etc/rt-reannouce.env` e substitua `RT_TRACKER_FILTER` |
+| Nenhum torrent reanunciado | Todos têm peers ou filtro incorreto | Verifique `RT_TRACKER_FILTER` e se há torrents sem peers |
+
+### Debug manual
+
+```bash
+# Testar conectividade XML-RPC
+curl -u "SEU_USUARIO:SUA_SENHA" \
+  "http://127.0.0.1/rutorrent/plugins/httprpc/action.php"
+
+# Verificar logs do systemd
+journalctl -u rt-reannouce.service -n 20 --no-pager
+
+# Ver log do script
+tail -n 20 ~/.config/rt-reannouce/rt-reannouce.log
 ```
 
 ---
@@ -199,7 +294,7 @@ sudo systemctl enable --now rt-reannouce.timer
 
 Adicione ao `~/.bash_aliases`:
 
-```
+```bash
 alias rt-reannounce-log='
     echo
     echo -e "\033[1;36m=== LOG DO REANNOUNCE rTorrent ===\033[0m"
@@ -210,13 +305,8 @@ alias rt-reannounce-log='
     else
         last_line=$(tail -n 1 "$LOG_FILE")
 
-        # 1) Timestamp: tudo antes do primeiro "|"
         last_time=$(echo "$last_line" | cut -d"|" -f1 | sed "s/^ *//;s/ *$//")
-
-        # 2) Tracker: o que vier depois de tracker= até antes do próximo "|"
         last_tracker=$(echo "$last_line" | sed -n "s/.*tracker=\([^|]*\).*/\1/p" | sed "s/^ *//;s/ *$//")
-
-        # 3) Quantidade: depois de reannounced=
         last_count=$(echo "$last_line" | sed -n "s/.*reannounced=\([0-9]\+\).*/\1/p")
 
         echo "Última execução: $last_time"
@@ -230,23 +320,36 @@ alias rt-reannounce-log='
 '
 ```
 
-Esse alias mostra:
+Recarregue:
 
-- A última execução do script de reannounce.
-- O tracker alvo usado na execução.
-- O número de torrents reanunciados.
-- A próxima execução programada pelo timer systemd (a cada **30 minutos**).
-
-Usa cores ANSI: título em azul claro, tracker em magenta e quantidade de torrents em amarelo.
-
-Após salvar, recarregue o arquivo de aliases:
-
-```
+```bash
 source ~/.bash_aliases
+```
+
+---
+
+## Desinstalação
+
+```bash
+# 1. Parar e desabilitar o timer e serviço
+sudo systemctl disable --now rt-reannouce.timer
+sudo systemctl stop rt-reannouce.service
+
+# 2. Remover units do systemd
+sudo rm /etc/systemd/system/rt-reannouce.service
+sudo rm /etc/systemd/system/rt-reannouce.timer
+sudo systemctl daemon-reload
+
+# 3. Remover script e configuração
+rm -rf /caminho/para/rtorrent-reannounce
+sudo rm -f /etc/rt-reannouce.env
+
+# 4. Remover logs
+rm -rf ~/.config/rt-reannouce
 ```
 
 ---
 
 ## Licença
 
-Livre uso.
+MIT License — use e modifique livremente.
