@@ -13,13 +13,14 @@ never live in the script itself.
 
 Environment variables:
     RT_RTORRENT_RPC_URL    (required) Full XML-RPC endpoint, e.g.:
-                            https://example.com/rutorrent/plugins/httprpc/action.php
+                            https://SEU_DOMINIO/rutorrent/plugins/httprpc/action.php
     RT_RTORRENT_USERNAME   (optional) HTTP basic auth username.
     RT_RTORRENT_PASSWORD   (optional) HTTP basic auth password.
     RT_RTORRENT_TIMEOUT    (optional) Request timeout in seconds (default: 30).
-    RT_TRACKER_FILTER      (optional) Substring used to match tracker URLs.
-                            Example for bj-share: "bj-share"
-                            If empty, defaults to "bj-share".
+    RT_TRACKER_FILTER      (IMPORTANT) Substring used to match tracker URLs.
+                            You MUST change this to match your tracker(s).
+                            Example: "meu-tracker"
+                            If empty, defaults to "NOME_DO_TRACKER" (placeholder).
 """
 
 import os
@@ -102,9 +103,9 @@ def get_env_config() -> dict:
         timeout = 30
 
     tracker_filter = os.environ.get("RT_TRACKER_FILTER", "").strip()
-    # Default to bj-share if user didn't explicitly override
+    # IMPORTANTE: Substitua pelo nome do seu tracker antes de usar
     if tracker_filter == "":
-        tracker_filter = "bj-share"
+        tracker_filter = "NOME_DO_TRACKER"
 
     return {
         "url": url,
@@ -229,7 +230,7 @@ def write_log(reannounced: list[dict], tracker_filter: str) -> None:
     Append a log line with timestamp, tracker filter and number of torrents reannounced.
 
     Example:
-        2025-11-25 20:21:15 | tracker=bj-share | reannounced=715
+        2025-11-25 20:21:15 | tracker=meu-tracker | reannounced=715
     """
     ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
     tracker_label = tracker_filter or "all-trackers"
